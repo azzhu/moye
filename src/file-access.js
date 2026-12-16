@@ -51,7 +51,7 @@ export class OriginalFileWriter {
   }
 
   async inspectExternal() {
-    if (await this.handle.queryPermission({ mode: 'readwrite' }) !== 'granted') {
+    if (await this.handle.queryPermission({ mode: 'read' }) !== 'granted') {
       throw new Error('文件授权已失效，无法检测外部修改；请点击保存状态重新授权');
     }
     const file = await this.handle.getFile();

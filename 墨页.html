@@ -1511,7 +1511,7 @@ class OriginalFileWriter {
   }
 
   async inspectExternal() {
-    if (await this.handle.queryPermission({ mode: 'readwrite' }) !== 'granted') {
+    if (await this.handle.queryPermission({ mode: 'read' }) !== 'granted') {
       throw new Error('文件授权已失效，无法检测外部修改；请点击保存状态重新授权');
     }
     const file = await this.handle.getFile();
@@ -2138,7 +2138,7 @@ function renderFileSaveState() {
   const doc = current();
   const state = doc ? fileSaveStates.get(doc.id) : null;
   let label = '尚未打开原文件';
-  let detail = '使用「打开文档」选择文件并授权读写';
+  let detail = '使用「打开文档」选择文件，只读查看无需写入授权';
   if (doc) {
     if (openingHistoryId === doc.id) { label = '正在读取原文件…'; detail = '正在核对磁盘最新内容，历史草稿暂不可编辑'; }
     else if (state?.historyReadError) { label = '未读取原文件'; detail = state.error; }
@@ -2147,6 +2147,7 @@ function renderFileSaveState() {
     else if (state?.error) { label = '原文件未保存'; detail = state.error; }
     else if (fileWriteCounts.get(doc.id)) { label = '正在写入原文件…'; detail = '等待文件写入完成，请勿关闭页面'; }
     else if (fileSaveTimers.has(doc.id) || doc.fileDirty) { label = '修改尚未写回'; detail = fileWriters.has(doc.id) ? '即将自动写回原文件' : '点击此处重新授权，才能保存回原始文件'; }
+    else if (!editingEnabled && fileWriters.has(doc.id)) { label = '只读查看'; detail = '已连接原文件；点击「只读」切换编辑时再授权写入'; }
     else if (fileWriters.has(doc.id)) { label = '已保存到原文件'; detail = '修改会在停止输入 0.45 秒后自动写回原文件'; }
     else { label = '需要文件授权'; detail = '历史记录是浏览器草稿；点击此处授权原文件后才能编辑和写回'; }
   }
@@ -2168,12 +2169,13 @@ async function toggleEditingMode() {
   closePopovers();
   if (editingEnabled) editingEnabled = false;
   else {
-    if (!fileWriters.has(doc.id)) await authorizeOriginalFile();
+    if (!await authorizeOriginalFile(false)) return;
     if (current() !== doc || openingHistoryId === doc.id || !fileWriters.has(doc.id)) return;
     editingEnabled = true;
   }
   updateFileEditability();
   updateHistoryButtons();
+  renderFileSaveState();
 }
 
 function updateFileEditability() {
@@ -2302,11 +2304,12 @@ async function flushOriginalFile(doc) {
   }
 }
 
-async function authorizeOriginalFile() {
+/** 从显式编辑或保存操作申请写入权限；重读磁盘核对草稿，返回是否可继续。 */
+async function authorizeOriginalFile(saveRequested = true) {
   const doc = current();
   if (!doc) return;
   if (openingHistoryId === doc.id) return;
-  if (fileSaveStates.get(doc.id)?.historyReadError || fileSaveStates.get(doc.id)?.historyReadOnly) return openHistoryDocument(doc.id);
+  if (fileSaveStates.get(doc.id)?.historyReadError) return openHistoryDocument(doc.id);
   if (fileSaveStates.get(doc.id)?.conflict) { showFileConflict(doc); return; }
   const handle = fileHandles.get(doc.id);
   if (!handle) {
@@ -2316,8 +2319,13 @@ async function authorizeOriginalFile() {
   try {
     // Call from the user's click, before unrelated asynchronous work.
     if (await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') throw new Error('未获得读写授权，原文件不会被修改');
-    if (!fileWriters.has(doc.id)) {
-      const disk = await (await handle.getFile()).text();
+    {
+      const previousWriter = fileWriters.get(doc.id);
+      if (previousWriter) await previousWriter.pending.catch(() => {});
+      const file = await handle.getFile();
+      if (file.size > 2 * 1024 * 1024) throw new Error('原文件超过 2 MB，无法进入编辑');
+      const disk = await file.text();
+      if (current() !== doc || openingHistoryId === doc.id) return false;
       if (!hasUnsavedFileChanges(doc) || doc.markdown === disk.replace(/^\uFEFF/, '')) doc.fileDirty = false;
       if (doc.fileDirty && doc.fileDiskContent !== disk) throw new Error('原文件已改变，无法自动合并草稿；请先复制草稿，再重新打开原文件');
       if (!doc.fileDirty) {
@@ -2329,10 +2337,13 @@ async function authorizeOriginalFile() {
       fileSaveStates.delete(doc.id);
       if (activeId === doc.id) loadDocument(doc.id);
     }
-    const ok = await flushOriginalFile(doc);
+    if (fileSaveStates.get(doc.id)?.historyReadOnly) fileSaveStates.delete(doc.id);
+    const ok = saveRequested ? await flushOriginalFile(doc) : true;
     if (ok) toast('原始文件已连接，修改将自动写回');
+    return ok;
   } catch (error) {
     fileSaveStates.set(doc.id, { error: error.message }); renderFileSaveState();
+    return false;
   }
 }
 
@@ -2464,7 +2475,6 @@ async function openOriginalFile() {
     const [handle] = await window.showOpenFilePicker(pickerOptions);
     lastOpenedHandle = handle;
     void rememberFileHandle(LAST_OPENED_HANDLE_KEY, handle).catch(() => {});
-    if (await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') throw new Error('未获得文件写入授权，文件尚未打开');
     const file = await handle.getFile();
     if (file.size > 2 * 1024 * 1024) throw new Error('请选择小于 2 MB 的 Markdown 文档');
     const disk = await file.text();
@@ -2490,10 +2500,10 @@ async function openOriginalFile() {
     if (!doc.fileDirty) doc.fileDiskContent = disk;
     try { await rememberFileHandle(doc.id, handle); } catch { toast('文件已连接；下次重新打开页面可能需要再次选择文件'); }
     loadDocument(doc.id);
-    fileSaveStates.delete(doc.id);
+    fileSaveStates.set(doc.id, { historyReadOnly: true, error: '已读取原文件，目前只读；点击「只读」切换编辑时再授权写入' });
     if (doc.fileDirty) {
       // Retained unsaved changes are never written just by opening a file.
-      fileSaveStates.set(doc.id, { error: '已恢复未写回草稿；核对内容后按 ⌘ / Ctrl + S 保存到原文件' });
+      fileSaveStates.set(doc.id, { historyReadOnly: true, error: '已恢复未写回草稿；核对内容后按 ⌘ / Ctrl + S 授权并保存到原文件' });
     }
     renderFileSaveState();
   } catch (error) {
@@ -2786,7 +2796,7 @@ async function openHistoryDocument(id) {
   let handle = fileHandles.get(id);
   try {
     // Initiate permission while the history click still carries user activation.
-    if (handle) permissionPromise = handle.requestPermission({ mode: 'readwrite' });
+    if (handle) permissionPromise = handle.requestPermission({ mode: 'read' });
     else {
       await handleRestore;
       if (!stillCurrent()) return;
@@ -2797,7 +2807,7 @@ async function openHistoryDocument(id) {
         if (handle) fileHandles.set(id, handle);
       }
       if (!handle) throw new Error('这条历史记录没有原文件关联，当前显示的是旧草稿；请通过「打开文档」重新选择原文件');
-      permissionPromise = handle.requestPermission({ mode: 'readwrite' });
+      permissionPromise = handle.requestPermission({ mode: 'read' });
     }
     const permission = await permissionPromise;
     if (!stillCurrent()) return;
@@ -2817,20 +2827,21 @@ async function openHistoryDocument(id) {
     const baseline = doc.fileDiskContent ?? previousWriter?.diskContent;
     const unsaved = hasUnsavedFileChanges(doc, baseline) && doc.markdown !== disk.replace(/^\uFEFF/, '');
     const writer = new OriginalFileWriter(handle, unsaved ? baseline ?? disk : disk);
-    if (permission === 'granted') fileWriters.set(id, writer);
-    else fileWriters.delete(id);
+    const writable = await handle.queryPermission({ mode: 'readwrite' }) === 'granted';
+    if (!stillCurrent()) return;
+    fileWriters.set(id, writer);
     openingHistoryId = null;
     if (unsaved) {
       // Read from disk, but never discard or silently write a restored draft.
       if (baseline === undefined || disk !== baseline) {
-        fileSaveStates.set(id, { conflict: true, external: disk, historyReadOnly: permission !== 'granted' });
+        fileSaveStates.set(id, { conflict: true, external: disk, historyReadOnly: !writable });
         toast('原文件已有修改，已保留网页草稿；点击保存状态对照两份内容');
       } else {
-        fileSaveStates.set(id, { historyReadOnly: permission !== 'granted', error: '已读取原文件并恢复未保存草稿；核对后点击保存状态授权写回' });
+        fileSaveStates.set(id, { historyReadOnly: !writable, error: '已读取原文件并恢复未保存草稿；核对后点击保存状态授权写回' });
       }
     } else {
       applyExternalContent(doc, writer, disk, file.lastModified);
-      if (permission !== 'granted') fileSaveStates.set(id, { historyReadOnly: true, error: '已读取原文件最新内容，目前只读；点击这里授权写入后再编辑' });
+      if (!writable) fileSaveStates.set(id, { historyReadOnly: true, error: '已读取原文件最新内容，目前只读；点击「只读」切换编辑时再授权写入' });
     }
     updateFileEditability(); updateHistoryButtons(); renderFileSaveState(); save(true);
   } catch (error) {
@@ -3044,7 +3055,7 @@ function selectReadingStyle(id) {
 }
 
 function showHelp() {
-  showModal(`${modalHeader('给想法，一个舒适的空间', '墨页 · Markdown 工作空间')}<div class="help-intro">点击「宽度」右侧的「源码 / 渲染」按钮，在源码和渲染结果之间切换，全屏时也可使用。两种模式的内容实时同步。文档默认只读，点击右上角「只读」切换为「编辑」后可修改。</div><div class="help-grid"><div>${icon('split', 22)}<h3>双向编辑</h3><p>在源码模式编写 Markdown，或在可视化模式直接修改文字、列表与表格。</p></div><div>${icon('folder', 22)}<h3>打开本地文档</h3><p>点击左侧「打开文档」，选择 .md、.markdown 或 .txt 文件。</p></div><div>${icon('files', 22)}<h3>历史记录</h3><p>自动保留最近打开或编辑的 20 篇文档。超出后自动移除最早的记录，授权后修改会自动写回原始文件，浏览器额外保存草稿。</p></div><div>${icon('keyboard', 22)}<h3>常用快捷键</h3><p>⌘ / Ctrl + B 加粗，I 斜体，S 保存，Z 撤销，Shift + Z 重做。</p></div></div><div class="help-notice">支持标题、粗体、斜体、删除线、链接、图片链接、列表、任务、引用、代码块与表格。支持 span 的 color 颜色与 font-weight 字重，以及 strong / b 加粗；其余 HTML 显示为文本。光标位于表格第一行时可调整整体宽度，拖动列间边界可调整列宽，Esc 取消拖动。文档包含本地相对路径图片时，可点击工具栏右侧「图片目录」，选择当前 Markdown 所在文件夹并授权只读访问。暂不支持数学公式与 Mermaid。请使用 Chrome 或 Edge 打开文件并允许读写。修改后停止输入约 0.45 秒会自动写回，写入成功后显示「已保存到原文件」。点击历史记录会重新读取原文件，需要时请求读写授权；读取失败会标明当前为旧草稿。<br>在可视化区域编辑后，Markdown 的空行、列表符号等格式可能会被统一整理。按住 ⌘ / Ctrl 点击文中链接可在新标签页打开。</div><button class="primary-button" data-action="close-modal">开始写作 ${icon('arrow', 16)}</button>`);
+  showModal(`${modalHeader('给想法，一个舒适的空间', '墨页 · Markdown 工作空间')}<div class="help-intro">点击「宽度」右侧的「源码 / 渲染」按钮，在源码和渲染结果之间切换，全屏时也可使用。两种模式的内容实时同步。文档默认只读，点击右上角「只读」切换为「编辑」后可修改。</div><div class="help-grid"><div>${icon('split', 22)}<h3>双向编辑</h3><p>在源码模式编写 Markdown，或在可视化模式直接修改文字、列表与表格。</p></div><div>${icon('folder', 22)}<h3>打开本地文档</h3><p>点击左侧「打开文档」，选择 .md、.markdown 或 .txt 文件。</p></div><div>${icon('files', 22)}<h3>历史记录</h3><p>自动保留最近打开或编辑的 20 篇文档。超出后自动移除最早的记录，授权后修改会自动写回原始文件，浏览器额外保存草稿。</p></div><div>${icon('keyboard', 22)}<h3>常用快捷键</h3><p>⌘ / Ctrl + B 加粗，I 斜体，S 保存，Z 撤销，Shift + Z 重做。</p></div></div><div class="help-notice">支持标题、粗体、斜体、删除线、链接、图片链接、列表、任务、引用、代码块与表格。支持 span 的 color 颜色与 font-weight 字重，以及 strong / b 加粗；其余 HTML 显示为文本。光标位于表格第一行时可调整整体宽度，拖动列间边界可调整列宽，Esc 取消拖动。文档包含本地相对路径图片时，可点击工具栏右侧「图片目录」，选择当前 Markdown 所在文件夹并授权只读访问。暂不支持数学公式与 Mermaid。请使用 Chrome 或 Edge 打开文件；仅查看不申请写入权限，编辑时再允许写入。修改后停止输入约 0.45 秒会自动写回，写入成功后显示「已保存到原文件」。点击历史记录会重新读取原文件，需要时仅请求读取授权；点击「只读」进入编辑时再申请写入权限；读取失败会标明当前为旧草稿。<br>在可视化区域编辑后，Markdown 的空行、列表符号等格式可能会被统一整理。按住 ⌘ / Ctrl 点击文中链接可在新标签页打开。</div><button class="primary-button" data-action="close-modal">开始写作 ${icon('arrow', 16)}</button>`);
 }
 
 function showLink(image = false) {

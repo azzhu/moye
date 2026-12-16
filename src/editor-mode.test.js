@@ -86,8 +86,8 @@ function editablePage() {
     source: element(), visual, resizingTable: false,
     $: get, $$: selector => [get(selector)],
     historyForDoc: () => ({ index: 1, entries: ['old', doc.markdown, 'future'] }),
-    tableTools: { reset() { calls.reset++; } }, closePopovers() {},
-    authorizeOriginalFile: async () => { calls.authorized++; },
+    tableTools: { reset() { calls.reset++; } }, closePopovers() {}, renderFileSaveState() {},
+    authorizeOriginalFile: async () => { calls.authorized++; return true; },
     scheduleOriginalSave() { calls.saves++; },
     fileSaveTimers: new Map([['one', 123]]),
   });
@@ -111,7 +111,7 @@ test('read-only/edit toggle controls both editors, tasks and toolbar without cha
     assert.equal(doc.fileDirty, true);
     assert.equal(context.fileSaveTimers.get('one'), 123);
   }
-  assert.equal(calls.authorized, 0);
+  assert.equal(calls.authorized, 1);
   assert.equal(calls.saves, 0, 'toggling does not create additional document writes');
 });
 
@@ -133,10 +133,11 @@ test('read-only blocks mutation entry points even when the original file is writ
 test('entering edit mode requires a writable file and cannot enable a different document after authorization', async () => {
   const { context, calls } = editablePage();
   context.fileWriters.clear();
+  context.authorizeOriginalFile = async () => { calls.authorized++; return false; };
   await context.toggleEditingMode();
   assert.equal(calls.authorized, 1);
   assert.equal(context.editingEnabled, false, 'denied permission keeps read-only mode');
-  context.authorizeOriginalFile = async () => { context.fileWriters.set('one', {}); };
+  context.authorizeOriginalFile = async () => { context.fileWriters.set('one', {}); return true; };
   await context.toggleEditingMode();
   assert.equal(context.editingEnabled, true);
   await context.toggleEditingMode();
@@ -145,6 +146,7 @@ test('entering edit mode requires a writable file and cannot enable a different 
     context.fileWriters.set('one', {});
     context.current = () => ({ id: 'two' });
     context.activeId = 'two';
+    return true;
   };
   await context.toggleEditingMode();
   assert.equal(context.editingEnabled, false);

@@ -7,12 +7,12 @@ import { OriginalFileWriter, hasUnsavedFileChanges, isMissingOriginalFile } from
 const main = readFileSync(new URL('./main.js', import.meta.url), 'utf8');
 const functionSource = name => main.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`))[0];
 
-function historyOpen({ dirty = false, disk = '磁盘最新内容', baseline = '旧内容', permission = 'granted', readPermission = 'granted', missing = false, readError = false } = {}) {
+function historyOpen({ dirty = false, disk = '磁盘最新内容', baseline = '旧内容', permission = 'granted', readPermission = 'granted', writePermission = 'granted', missing = false, readError = false } = {}) {
   const doc = { id: 'one', markdown: dirty ? '未保存草稿' : '旧内容', fileDirty: dirty, fileDiskContent: baseline };
-  const calls = { permissions: 0, reads: 0, writes: 0, refreshed: 0, messages: [] };
+  const calls = { permissions: 0, modes: [], reads: 0, writes: 0, refreshed: 0, messages: [] };
   const handle = {
-    requestPermission() { calls.permissions++; return Promise.resolve(permission); },
-    async queryPermission() { return readPermission; },
+    requestPermission({ mode }) { calls.permissions++; calls.modes.push(mode); return Promise.resolve(permission); },
+    async queryPermission({ mode }) { return mode === 'readwrite' ? writePermission : readPermission; },
     async getFile() {
       calls.reads++;
       if (readError) throw new Error('文件已移走');
@@ -46,6 +46,7 @@ test('reopening history after a page reload reads the original file and rebuilds
   const setup = historyOpen({ disk: '\uFEFF磁盘最新内容' });
   const operation = setup.open('one');
   assert.equal(setup.calls.permissions, 1, 'request permission in the click gesture before unrelated awaits');
+  assert.deepEqual(setup.calls.modes, ['read'], 'opening history must never request write permission');
   assert.equal(setup.context.openingHistoryId, 'one');
   await operation;
   assert.equal(setup.doc.markdown, '磁盘最新内容');
@@ -91,12 +92,13 @@ test('opening a deleted file marks its history entry without deleting the cached
 });
 
 test('read access without write access still shows fresh disk content and a readonly status', async () => {
-  const setup = historyOpen({ permission: 'denied' });
+  const setup = historyOpen({ writePermission: 'prompt' });
   await setup.open('one');
   assert.equal(setup.doc.markdown, '磁盘最新内容');
   assert.equal(setup.context.fileSaveStates.get('one').historyReadOnly, true);
   assert.equal(setup.context.fileSaveStates.get('one').historyReadError, undefined);
-  assert.equal(setup.context.fileWriters.size, 0);
+  assert.equal(setup.context.fileWriters.size, 1, 'read connection supports external refresh without write permission');
+  assert.deepEqual(setup.calls.modes, ['read']);
 });
 
 test('history preserves dirty drafts and flags changed or unknown disk baselines as conflicts', async () => {
