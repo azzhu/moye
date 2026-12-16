@@ -2165,12 +2165,13 @@ function canEditDocument() {
 async function toggleEditingMode() {
   const doc = current();
   if (!doc || openingHistoryId === activeId) return;
+  const version = historyOpenVersion;
   tableTools.reset();
   closePopovers();
   if (editingEnabled) editingEnabled = false;
   else {
     if (!await authorizeOriginalFile(false)) return;
-    if (current() !== doc || openingHistoryId === doc.id || !fileWriters.has(doc.id)) return;
+    if (current() !== doc || historyOpenVersion !== version || openingHistoryId === doc.id || !fileWriters.has(doc.id)) return;
     editingEnabled = true;
   }
   updateFileEditability();
@@ -2306,6 +2307,7 @@ async function flushOriginalFile(doc) {
 
 /** 从显式编辑或保存操作申请写入权限；重读磁盘核对草稿，返回是否可继续。 */
 async function authorizeOriginalFile(saveRequested = true) {
+  const version = historyOpenVersion;
   const doc = current();
   if (!doc) return;
   if (openingHistoryId === doc.id) return;
@@ -2325,23 +2327,23 @@ async function authorizeOriginalFile(saveRequested = true) {
       const file = await handle.getFile();
       if (file.size > 2 * 1024 * 1024) throw new Error('原文件超过 2 MB，无法进入编辑');
       const disk = await file.text();
-      if (current() !== doc || openingHistoryId === doc.id) return false;
+      if (current() !== doc || historyOpenVersion !== version || openingHistoryId === doc.id) return false;
       if (!hasUnsavedFileChanges(doc) || doc.markdown === disk.replace(/^\uFEFF/, '')) doc.fileDirty = false;
       if (doc.fileDirty && doc.fileDiskContent !== disk) throw new Error('原文件已改变，无法自动合并草稿；请先复制草稿，再重新打开原文件');
-      if (!doc.fileDirty) {
-        doc.markdown = disk.replace(/^\uFEFF/, '');
-        histories.delete(doc.id);
-      }
-      fileWriters.set(doc.id, new OriginalFileWriter(handle, disk));
+      const writer = new OriginalFileWriter(handle, disk);
+      fileWriters.set(doc.id, writer);
       doc.fileDiskContent = disk;
       fileSaveStates.delete(doc.id);
-      if (activeId === doc.id) loadDocument(doc.id);
+      if (!doc.fileDirty && doc.markdown !== disk.replace(/^\uFEFF/, '')) {
+        applyExternalContent(doc, writer, disk, file.lastModified);
+      }
     }
     if (fileSaveStates.get(doc.id)?.historyReadOnly) fileSaveStates.delete(doc.id);
     const ok = saveRequested ? await flushOriginalFile(doc) : true;
     if (ok) toast('原始文件已连接，修改将自动写回');
     return ok;
   } catch (error) {
+    if (current() !== doc || historyOpenVersion !== version) return false;
     fileSaveStates.set(doc.id, { error: error.message }); renderFileSaveState();
     return false;
   }

@@ -17,13 +17,14 @@ function permissionPage({ permission = 'granted', dirty = false, disk = '原文'
     createWritable: async () => { calls.writes++; throw new Error('unexpected write'); },
   };
   const context = {
-    current: () => doc, openingHistoryId: null, activeId: 'one',
+    current: () => doc, openingHistoryId: null, activeId: 'one', historyOpenVersion: 1,
     fileSaveStates: new Map([['one', { historyReadOnly: true }]]),
     fileHandles: new Map([['one', handle]]),
     fileWriters: new Map([['one', new OriginalFileWriter(handle, '原文')]]),
     histories: new Map(), OriginalFileWriter, hasUnsavedFileChanges,
     toast() {}, renderFileSaveState() {},
     loadDocument() { calls.loads++; },
+    applyExternalContent(target, writer, content) { target.markdown = content.replace(/^\uFEFF/, ''); },
     flushOriginalFile: async () => { calls.flushes++; return true; },
     openHistoryDocument: () => assert.fail('write authorization must not reopen read-only history'),
     showFileConflict: () => assert.fail('unexpected conflict dialog'),
@@ -70,6 +71,26 @@ test('switching documents during permission acquisition cannot load or save the 
   assert.equal(await setup.authorize(false), false);
   assert.equal(setup.calls.loads, 0);
   assert.equal(setup.calls.flushes, 0);
+});
+
+test('returning to the same document invalidates an earlier permission operation', async () => {
+  const setup = permissionPage({ disk: '过期内容' });
+  setup.handle.getFile = async () => {
+    setup.context.historyOpenVersion += 2;
+    return { size: 100, text: async () => '过期内容' };
+  };
+  assert.equal(await setup.authorize(false), false);
+  assert.equal(setup.doc.markdown, '原文');
+  assert.equal(setup.calls.loads, 0);
+});
+
+test('saving an unchanged connected document preserves history and never reloads its editor', async () => {
+  const setup = permissionPage();
+  const history = { entries: ['之前', '原文'] };
+  setup.context.histories.set('one', history);
+  assert.equal(await setup.authorize(), true);
+  assert.equal(setup.context.histories.get('one'), history);
+  assert.equal(setup.calls.loads, 0);
 });
 
 test('explicit save still requests write access and flushes the draft', async () => {

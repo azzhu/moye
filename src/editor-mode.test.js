@@ -81,7 +81,7 @@ function editablePage() {
   const doc = { id: 'one', markdown: '# 保留原文', fileDirty: true };
   const calls = { reset: 0, authorized: 0, saves: 0 };
   const context = vm.createContext({
-    editingEnabled: false, activeId: 'one', openingHistoryId: null,
+    editingEnabled: false, activeId: 'one', openingHistoryId: null, historyOpenVersion: 1,
     current: () => doc, fileWriters: new Map([['one', {}]]),
     source: element(), visual, resizingTable: false,
     $: get, $$: selector => [get(selector)],
