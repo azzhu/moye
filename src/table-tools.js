@@ -16,6 +16,7 @@ export function installTableTools({ editor, canEdit, begin, commit, busy }) {
   insertPanel.hidden = true;
   insertPanel.setAttribute('role', 'group');
   insertPanel.setAttribute('aria-label', '插入表格行列');
+  insertPanel.title = '单元格内按 Alt+F10 进入操作栏，Esc 返回单元格';
   for (const [action, label] of [['above', '上方插入行'], ['below', '下方插入行'], ['left', '左侧插入列'], ['right', '右侧插入列']]) {
     const button = document.createElement('button');
     button.type = 'button'; button.dataset.tableInsert = action; button.textContent = label;
@@ -173,6 +174,21 @@ export function installTableTools({ editor, canEdit, begin, commit, busy }) {
     selectedCell = target;
     commit(); updateSelection();
   }
+
+  // 为正文外的操作栏提供直接键盘入口，并保留单元格选区。
+  editor.addEventListener('keydown', event => {
+    if (event.key !== 'F10' || !event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+    updateSelection();
+    if (insertPanel.hidden || !selectedCell) return;
+    event.preventDefault(); event.stopPropagation();
+    [...insertPanel.children].find(button => !button.disabled)?.focus();
+  });
+  insertPanel.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault(); event.stopPropagation();
+    editor.focus();
+    hide();
+  });
 
   insertPanel.addEventListener('pointerdown', event => { if (event.target.closest('button')) event.preventDefault(); });
   insertPanel.addEventListener('click', event => {

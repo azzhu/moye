@@ -286,6 +286,24 @@ test('insert buttons retain pointer selection and support focus and native keybo
   assert.notEqual(calls.snapshots[0], calls.snapshots[1]);
 }));
 
+test('Alt+F10 reaches insertion controls directly and Escape returns to the editor', () => tableToolFixture(({ table, select, editor, insertPanel, document, calls }) => {
+  select(table.rows[0].cells[0]);
+  let prevented = false;
+  editor.fire('keydown', { key: 'F10', altKey: true, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(document.activeElement, insertPanel.children[1], 'skip disabled insert-above on header');
+  document.fire('focusin');
+  assert.equal(insertPanel.hidden, false);
+  insertPanel.fire('keydown', { key: 'Escape' });
+  assert.equal(document.activeElement, editor);
+  assert.equal(insertPanel.hidden, true);
+  assert.equal(calls.commits.length, 0);
+  editor.fire('keydown', { key: 'F10', altKey: true });
+  insertPanel.fire('click', { target: document.activeElement, detail: 0 });
+  assert.equal(table.rows.length, 2);
+  assert.equal(calls.commits.length, 1);
+}));
+
 test('readonly, reset, detached tables and stale selections cannot insert', () => {
   for (const reason of ['readonly', 'reset', 'detached', 'selection']) tableToolFixture(({ table, select, insert, readonly, controller, calls, insertPanel, document, editor }) => {
     select(table.rows[0].cells[0]);
