@@ -11,10 +11,21 @@ export function installTableTools({ editor, canEdit, begin, commit, busy }) {
   handle.className = 'table-column-handle';
   handle.hidden = true;
   handle.title = '左右拖动调整相邻列宽';
-  document.body.append(panel, handle);
+  const insertPanel = document.createElement('div');
+  insertPanel.className = 'table-insert-panel';
+  insertPanel.hidden = true;
+  insertPanel.setAttribute('role', 'group');
+  insertPanel.setAttribute('aria-label', '插入表格行列');
+  for (const [action, label] of [['above', '上方插入行'], ['below', '下方插入行'], ['left', '左侧插入列'], ['right', '右侧插入列']]) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.dataset.tableInsert = action; button.textContent = label;
+    insertPanel.append(button);
+  }
+  document.body.append(panel, handle, insertPanel);
   const input = panel.querySelector('input');
   const scroll = editor.closest('.preview-scroll');
   let selected = null;
+  let selectedCell = null;
   let boundary = null;
   let drag = null;
   let frame = 0;
@@ -44,8 +55,8 @@ export function installTableTools({ editor, canEdit, begin, commit, busy }) {
   }
 
   function hide() {
-    selected = null; boundary = null;
-    panel.hidden = true; handle.hidden = true;
+    selected = null; selectedCell = null; boundary = null;
+    panel.hidden = true; handle.hidden = true; insertPanel.hidden = true;
   }
 
   function position() {
@@ -59,6 +70,17 @@ export function installTableTools({ editor, canEdit, begin, commit, busy }) {
         const minTop = viewport.top + 3;
         panel.style.top = Math.max(minTop, Math.min(rect.top - panel.offsetHeight - 4, viewport.bottom - panel.offsetHeight - 3)) + 'px';
         panel.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - panel.offsetWidth - 4)) + 'px';
+      }
+    }
+    insertPanel.hidden = true;
+    if (!available(selectedCell?.closest('table'))) selectedCell = null;
+    if (selectedCell) {
+      const rect = selectedCell.getBoundingClientRect();
+      if (rect.bottom > viewport.top && rect.top < viewport.bottom) {
+        insertPanel.hidden = false;
+        insertPanel.children[0].disabled = selectedCell.parentElement === selectedCell.closest('table').rows[0];
+        insertPanel.style.top = Math.max(viewport.top + 3, Math.min(rect.bottom + 4, viewport.bottom - insertPanel.offsetHeight - 3)) + 'px';
+        insertPanel.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - insertPanel.offsetWidth - 4)) + 'px';
       }
     }
     if (available(boundary?.table)) {
@@ -77,18 +99,86 @@ export function installTableTools({ editor, canEdit, begin, commit, busy }) {
     if (!frame) frame = requestAnimationFrame(() => { frame = 0; position(); });
   }
 
+  const element = node => node?.nodeType === 1 ? node : node?.parentElement;
+  const cellFor = node => {
+    const target = element(node);
+    return target?.closest('th') || target?.closest('td');
+  };
+
   function updateSelection() {
-    if (drag || panel.contains(document.activeElement)) return;
+    if (drag) return;
+    if (panel.contains(document.activeElement) || insertPanel.contains(document.activeElement)) { position(); return; }
     const selection = window.getSelection();
-    const element = node => node?.nodeType === 1 ? node : node?.parentElement;
     const anchor = element(selection?.anchorNode);
     const focus = element(selection?.focusNode);
     const table = anchor?.closest('table');
     const row = table?.rows[0];
+    const cell = cellFor(anchor);
+    selectedCell = selection?.rangeCount === 1 && editor.contains(document.activeElement) && available(table)
+      && cell && cell === cellFor(focus) && cell.closest('table') === table ? cell : null;
     selected = selection?.rangeCount && editor.contains(document.activeElement) && available(table)
       && row?.contains(anchor) && row.contains(focus) ? table : null;
     position();
   }
+
+  // 执行前复核选区，避免旧面板修改已切换的文档。
+  function insert(action) {
+    const cell = selectedCell;
+    const table = cell?.closest('table');
+    const selection = window.getSelection();
+    if (drag || !available(table) || selection?.rangeCount !== 1
+      || cellFor(selection.anchorNode) !== cell || cellFor(selection.focusNode) !== cell) { hide(); return; }
+    const row = cell.parentElement;
+    const header = table.rows[0];
+    const column = [...row.cells].indexOf(cell);
+    if (!['above', 'below', 'left', 'right'].includes(action) || (action === 'above' && row === header)) return;
+    const layout = parseTableLayout(table.dataset.tableLayout, countColumns(table));
+    let target;
+    // 空单元格保留换行占位，并继承对应列的对齐方式。
+    const makeCell = (tag, neighbor) => {
+      const next = document.createElement(tag);
+      if (neighbor?.style.textAlign) next.style.textAlign = neighbor.style.textAlign;
+      next.append(document.createElement('br'));
+      return next;
+    };
+    begin();
+    if (action === 'above' || action === 'below') {
+      const next = document.createElement('tr');
+      [...header.cells].forEach((headerCell, index) => next.append(makeCell('td', row.cells[index] || headerCell)));
+      if (row === header) {
+        let body = table.querySelector(':scope > tbody');
+        if (!body) { body = document.createElement('tbody'); table.append(body); }
+        body.insertBefore(next, body.firstChild);
+      } else row.parentElement.insertBefore(next, action === 'above' ? row : row.nextSibling);
+      target = next.cells[column];
+    } else {
+      const index = column + (action === 'right' ? 1 : 0);
+      const count = countColumns(table);
+      [...table.rows].forEach(current => {
+        const next = makeCell(current === header ? 'th' : 'td', current.cells[column] || header.cells[column]);
+        current.insertBefore(next, current.cells[index] || null);
+        if (current === row) target = next;
+      });
+      if (layout?.columns.length) {
+        layout.columns = layout.columns.map(width => width * count / (count + 1));
+        layout.columns.splice(index, 0, 100 / (count + 1));
+        apply(table, layout);
+      }
+    }
+    // 先恢复焦点与光标，再保存本次独立编辑。
+    editor.focus();
+    const range = document.createRange();
+    range.selectNodeContents(target); range.collapse(true);
+    selection.removeAllRanges(); selection.addRange(range);
+    selectedCell = target;
+    commit(); updateSelection();
+  }
+
+  insertPanel.addEventListener('pointerdown', event => { if (event.target.closest('button')) event.preventDefault(); });
+  insertPanel.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (button && !button.disabled) insert(button.dataset.tableInsert);
+  });
 
   function setWidth(width, reset = false) {
     if (!available(selected) || drag) return;
@@ -126,7 +216,7 @@ export function installTableTools({ editor, canEdit, begin, commit, busy }) {
     if (!drag && event.relatedTarget !== handle) { boundary = null; handle.hidden = true; }
   });
   document.addEventListener('pointerdown', event => {
-    if (!drag && !editor.contains(event.target) && !panel.contains(event.target) && event.target !== handle) hide();
+    if (!drag && !editor.contains(event.target) && !panel.contains(event.target) && !insertPanel.contains(event.target) && event.target !== handle) hide();
   });
 
   handle.addEventListener('pointerdown', event => {

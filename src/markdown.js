@@ -201,7 +201,7 @@ function blockMarkdown(node, depth = 0) {
     }).join('\n');
   }
   if (tag === 'table') {
-    const rows = [...node.querySelectorAll('tr')].map(row => [...row.children].map(cell => inlineMarkdown(cell).replace(/\|/g, '\\|').replace(/\n/g, ' ')));
+    const rows = [...node.querySelectorAll('tr')].map(row => [...row.children].map(cell => (cell.childNodes.length === 1 && cell.childNodes[0]?.tagName === 'BR' ? '' : inlineMarkdown(cell)).replace(/\|/g, '\\|').replace(/\n/g, ' ')));
     if (!rows.length) return '';
     const row = values => '| ' + values.join(' | ') + ' |';
     const headerCells = [...node.querySelector('tr').children];

@@ -55,6 +55,25 @@ function element(tag, children = [], attributes = {}) {
   return node;
 }
 
+test('inserted empty table rows and columns serialize as ordinary Markdown with alignment and layout', () => {
+  const cell = (tag, value, align = '') => element(tag, value ? [text(value)] : [element('br')], { style: { textAlign: align } });
+  const table = element('table', [
+    element('thead', [element('tr', [cell('th', '名称'), cell('th', '', 'right'), cell('th', '数量', 'right')])]),
+    element('tbody', [
+      element('tr', [cell('td', '苹果'), cell('td', '', 'right'), cell('td', '2', 'right')]),
+      element('tr', [cell('td', ''), cell('td', '', 'right'), cell('td', '', 'right')]),
+    ]),
+  ], { dataset: { tableLayout: '{"width":80,"columns":[25,25,50]}' } });
+  const markdown = serializeMarkdown(element('article', [table]));
+  assert.match(markdown, /moye-table: {"width":80,"columns":\[25,25,50\]}/);
+  assert.ok(markdown.includes('| 名称 |  | 数量 |\n| --- | ---: | ---: |'));
+  assert.ok(markdown.includes('| 苹果 |  | 2 |'));
+  assert.ok(markdown.endsWith('|  |  |  |\n'));
+  const rendered = renderMarkdown(markdown);
+  assert.equal((rendered.match(/<th /g) || []).length, 3);
+  assert.equal((rendered.match(/<td /g) || []).length, 6);
+});
+
 test('visual content serializes headings, inline formatting and literal markdown safely', () => {
   const root = element('article', [
     element('h2', [text('我的标题')]),

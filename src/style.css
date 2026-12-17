@@ -349,3 +349,8 @@ dialog.appearance-dialog{width:780px;padding:25px;max-height:calc(100dvh - 40px)
   .editor-status .status-right .status-sync{max-width:100%}
   .editor-status .status-metrics{gap:6px}
 }
+
+.table-insert-panel{position:fixed;z-index:70;display:flex;flex-wrap:wrap;gap:4px;max-width:calc(100vw - 8px);padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--surface);box-shadow:0 3px 12px #20203018}
+.table-insert-panel button{height:25px;padding:0 5px;border-radius:4px;font-size:11px;white-space:nowrap}
+.table-insert-panel button:hover:not(:disabled){background:var(--purple-wash);color:var(--purple)}
+.table-insert-panel button:disabled{opacity:.4;cursor:default}

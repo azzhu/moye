@@ -10,6 +10,8 @@ test('successive table layout changes undo individually and schedule the restore
   const original = '| A | B |\n| --- | --- |\n';
   const narrow = '<!-- moye-table: {"width":60,"columns":[]} -->\n' + original;
   const columns = '<!-- moye-table: {"width":60,"columns":[25,75]} -->\n' + original;
+  const addedRow = columns + '|  |  |\n';
+  const addedColumn = '<!-- moye-table: {"width":60,"columns":[16.6667,33.3333,50]} -->\n| A |  | B |\n| --- | --- | --- |\n|  |  |  |\n';
   const doc = { id: 'one', markdown: original };
   const saved = [];
   const context = {
@@ -30,4 +32,10 @@ test('successive table layout changes undo individually and schedule the restore
   api.undo(); assert.equal(doc.markdown, original);
   api.redo(); assert.equal(doc.markdown, narrow);
   assert.deepEqual(saved, [narrow, columns, narrow, original, narrow]);
+  api.change(addedRow); api.change(addedColumn);
+  assert.equal(doc.markdown, addedColumn);
+  api.undo(); assert.equal(doc.markdown, addedRow);
+  api.undo(); assert.equal(doc.markdown, narrow);
+  api.redo(); assert.equal(doc.markdown, addedRow);
+  assert.deepEqual(saved.slice(-5), [addedRow, addedColumn, addedRow, narrow, addedRow]);
 });
