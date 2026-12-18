@@ -35,7 +35,9 @@ export function inline(source) {
   });
   text = text.replace(/\\([\\`*{}\[\]()#+\-.!_><|~])/g, (_, char) => stash(escapeHTML(char)));
   const spanStack = [];
-  text = text.replace(/<\/?span\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi, tag => {
+  text = text.replace(/<\/?span\b(?:[^"'<>]|"[^"]*"|'[^']*')*>|<br[ \t]*\/?>/gi, tag => {
+    // 只接受无属性换行；标记用来区分显式换行、普通行尾和编辑器占位。
+    if (/^<br/i.test(tag)) return stash('<br data-markdown-break>');
     if (/^<\/span\s*>$/i.test(tag)) {
       if (!spanStack.length) return tag;
       spanStack.pop();
@@ -158,7 +160,7 @@ function inlineMarkdown(node) {
     return color ? `<span style="color: ${color};">${value}</span>` : value;
   };
   if (tag === 'input') return '';
-  if (tag === 'br') return '\n';
+  if (tag === 'br') return node.dataset?.markdownBreak === '' ? '<br>' : '\n';
   if (tag === 'strong' || tag === 'b') return withTextStyle(`**${children()}**`);
   if (tag === 'em' || tag === 'i') return withTextStyle(`*${children()}*`);
   if (tag === 's' || tag === 'strike' || tag === 'del') return withTextStyle(`~~${children()}~~`);
@@ -201,7 +203,10 @@ function blockMarkdown(node, depth = 0) {
     }).join('\n');
   }
   if (tag === 'table') {
-    const rows = [...node.querySelectorAll('tr')].map(row => [...row.children].map(cell => (cell.childNodes.length === 1 && cell.childNodes[0]?.tagName === 'BR' ? '' : inlineMarkdown(cell)).replace(/\|/g, '\\|').replace(/\n/g, ' ')));
+    const rows = [...node.querySelectorAll('tr')].map(row => [...row.children].map(cell => {
+      const content = inlineMarkdown(cell);
+      return content === '\n' ? '' : content.replace(/\|/g, '\\|').replace(/\n/g, ' ');
+    }));
     if (!rows.length) return '';
     const row = values => '| ' + values.join(' | ') + ' |';
     const headerCells = [...node.querySelector('tr').children];

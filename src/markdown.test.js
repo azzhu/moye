@@ -55,6 +55,32 @@ function element(tag, children = [], attributes = {}) {
   return node;
 }
 
+test('attribute-free BR tags render as inline breaks in paragraphs, lists and tables', () => {
+  const br = '<br data-markdown-break>';
+  const html = renderMarkdown('甲<br>乙<BR />丙<br/><br>丁\n\n- 一<br>二\n\n| 名称 | 说明 |\n| --- | --- |\n| 甲 | 一<br />二 |');
+  assert.ok(html.includes(`<p>甲${br}乙${br}丙${br}${br}丁</p>`));
+  assert.ok(html.includes(`<li>一${br}二</li>`));
+  assert.ok(html.includes(`<td style="text-align:left">一${br}二</td>`));
+  assert.equal(renderMarkdown('甲\n乙'), '<p>甲<br>乙</p>');
+});
+
+test('BR-like text in code, escaped text and tags with attributes remains literal', () => {
+  assert.equal(inline('`<br>`'), '<code>&lt;br&gt;</code>');
+  assert.equal(inline('\\<br>'), '&lt;br&gt;');
+  assert.equal(inline('<br title="label">'), '&lt;br title=&quot;label&quot;&gt;');
+  assert.match(renderMarkdown('```html\n<br>\n```'), /<code>&lt;br&gt;<\/code>/);
+});
+
+test('explicit breaks survive visual serialization including a table cell containing only a break', () => {
+  const br = () => element('br', [], { dataset: { markdownBreak: '' } });
+  const row = (tag, cells) => element('tr', cells.map(children => element(tag, children)));
+  const table = element('table', [row('th', [[text('A'), br(), text('B')], [text('C')]]), row('td', [[br()], [element('br')]])]);
+  const root = element('article', [element('p', [text('上'), br(), text('下'), element('br'), text('普通行尾')]), table]);
+  const markdown = serializeMarkdown(root);
+  assert.equal(markdown, '上<br>下\n普通行尾\n\n| A<br>B | C |\n| --- | --- |\n| <br> |  |\n');
+  assert.equal((renderMarkdown(markdown).match(/<br data-markdown-break>/g) || []).length, 3);
+});
+
 test('inserted empty table rows and columns serialize as ordinary Markdown with alignment and layout', () => {
   const cell = (tag, value, align = '') => element(tag, value ? [text(value)] : [element('br')], { style: { textAlign: align } });
   const table = element('table', [
